@@ -231,6 +231,17 @@ class CodeForge extends StatefulWidget {
   )?
   finderBuilder;
 
+  /// Optional post-processor for syntax-highlighted line spans.
+  final SpanPostProcessor? spanPostProcessor;
+
+  /// Called when the user hovers over text for [textHoverDelay].
+  final void Function(int textOffset, Offset globalPosition)? onTextHover;
+
+  final VoidCallback? onTextHoverEnd;
+
+  /// Delay before [onTextHover] fires after the pointer rests over text.
+  final Duration textHoverDelay;
+
   /// Creates a [CodeForge] code editor widget.
   const CodeForge({
     super.key,
@@ -248,6 +259,10 @@ class CodeForge extends StatefulWidget {
     this.textStyle,
     this.innerPadding,
     this.customCodeSnippets,
+    this.spanPostProcessor,
+    this.onTextHover,
+    this.onTextHoverEnd,
+    this.textHoverDelay = const Duration(milliseconds: 300),
     this.readOnly = false,
     this.autoFocus = false,
     this.lineWrap = false,
@@ -279,8 +294,8 @@ class _CodeForgeState extends State<CodeForge> with TickerProviderStateMixin {
   late final FocusNode _focusNode;
   late final AnimationController _caretBlinkController;
   late final AnimationController _lineHighlightController;
-  late final Map<String, TextStyle> _editorTheme;
-  late final Mode _language;
+  late Map<String, TextStyle> _editorTheme;
+  late Mode _language;
   late final CodeSelectionStyle _selectionStyle;
   late final GutterStyle _gutterStyle;
   late final SuggestionStyle _suggestionStyle;
@@ -300,6 +315,7 @@ class _CodeForgeState extends State<CodeForge> with TickerProviderStateMixin {
   late final FindController _findController;
   late final VoidCallback _semanticTokensListener;
   late final VoidCallback _controllerListener;
+  VoidCallback? _focusNodeListener;
   late final bool _deleteFoldRangeOnDeletingFirstLine;
   late final VoidCallback _signatureListener, _hoverListener;
   late final VoidCallback _isHoveringPopupListener, _selectedSuggestionListener;
@@ -485,7 +501,7 @@ class _CodeForgeState extends State<CodeForge> with TickerProviderStateMixin {
     };
     _controller.semanticTokens.addListener(_semanticTokensListener);
 
-    _focusNode.addListener(() {
+    _focusNodeListener = () {
       if (_focusNode.hasFocus && !_readOnly) {
         if (_connection == null || !_connection!.attached) {
           _connection = TextInput.attach(
@@ -510,8 +526,13 @@ class _CodeForgeState extends State<CodeForge> with TickerProviderStateMixin {
             ),
           );
         }
+      } else if (!_focusNode.hasFocus) {
+        // Clear multi-cursors on focus loss to prevent ghost cursors
+        // when switching between editors or Alt-Tab.
+        _controller.clearMultiCursors();
       }
-    });
+    };
+    _focusNode.addListener(_focusNodeListener!);
 
     Future.microtask(CustomIcons.loadAllCustomFonts);
 
@@ -679,6 +700,29 @@ class _CodeForgeState extends State<CodeForge> with TickerProviderStateMixin {
         _focusNode.requestFocus();
       }
     });
+  }
+
+  // Re-apply language/theme when parent rebuilds with new values.
+  // Only swaps the Mode/theme reference and triggers repaint — no re-parse
+  // of editor content. Cost: one reference comparison per parent rebuild.
+  //
+  // FIX for: content-type dropdown change (e.g. Text → JSON) not updating
+  // syntax highlighting until tab is reopened. Previously fixed in 499efbe,
+  // lost during code_forge package upgrade in 8574f1e.
+  @override
+  void didUpdateWidget(CodeForge oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.language != null && widget.language != oldWidget.language) {
+      setState(() {
+        _language = widget.language!;
+      });
+    }
+    if (widget.editorTheme != null &&
+        widget.editorTheme != oldWidget.editorTheme) {
+      setState(() {
+        _editorTheme = widget.editorTheme!;
+      });
+    }
   }
 
   void _scrollToSelectedSuggestion() {
@@ -857,6 +901,9 @@ class _CodeForgeState extends State<CodeForge> with TickerProviderStateMixin {
 
   @override
   void dispose() {
+    if (_focusNodeListener != null) {
+      _focusNode.removeListener(_focusNodeListener!);
+    }
     _controller.removeListener(_controllerListener);
     _controller.semanticTokens.removeListener(_semanticTokensListener);
     _lspSignatureNotifier.removeListener(_signatureListener);
@@ -2285,6 +2332,10 @@ class _CodeForgeState extends State<CodeForge> with TickerProviderStateMixin {
                                                 onHoverSetByTap: () {
                                                   _hoverSetByTap = true;
                                                 },
+                                                spanPostProcessor: widget.spanPostProcessor,
+                                                onTextHover: widget.onTextHover,
+                                                onTextHoverEnd: widget.onTextHoverEnd,
+                                                textHoverDelay: widget.textHoverDelay,
                                               ),
                                             );
                                           },
@@ -2303,10 +2354,10 @@ class _CodeForgeState extends State<CodeForge> with TickerProviderStateMixin {
                   _buildContextMenu(),
                   ValueListenableBuilder(
                     valueListenable: _offsetNotifier,
-                    builder: (_, offset, __) {
+                    builder: (_, offset, _) {
                       return ValueListenableBuilder(
                         valueListenable: _lspSignatureNotifier,
-                        builder: (_, signature, __) {
+                        builder: (_, signature, _) {
                           if (signature == null ||
                               signature.activeParameter < 0 ||
                               signature.parameters.isEmpty) {
@@ -2575,10 +2626,16 @@ class _CodeForgeState extends State<CodeForge> with TickerProviderStateMixin {
                             return SizedBox.shrink();
                           }
                           final completionScrlCtrl = ScrollController();
-                          final desiredWidth = screenWidth < 700
-                              ? screenWidth * 0.63
-                              : screenWidth * 0.3;
-                          final suggestionWidth = min(desiredWidth, 400.0);
+                          final maxSuggWidth = _suggestionStyle.maxWidth;
+                          final double suggestionWidth;
+                          if (maxSuggWidth != null) {
+                            suggestionWidth = min(maxSuggWidth, screenWidth * 0.8);
+                          } else {
+                            final desiredWidth = screenWidth < 700
+                                ? screenWidth * 0.63
+                                : screenWidth * 0.3;
+                            suggestionWidth = min(desiredWidth, 400.0);
+                          }
                           final itemExtent =
                               _suggestionStyle.itemHeight ?? 24.0;
                           final estimatedHeight = min(
@@ -3155,7 +3212,7 @@ class _CodeForgeState extends State<CodeForge> with TickerProviderStateMixin {
                           onExit: (_) => _isHoveringPopup.value = false,
                           child: ValueListenableBuilder<Map<String, dynamic>?>(
                             valueListenable: _hoverContentNotifier,
-                            builder: (_, data, __) {
+                            builder: (_, data, _) {
                               if (data == null) {
                                 return ConstrainedBox(
                                   constraints: BoxConstraints(
@@ -3709,6 +3766,10 @@ class _CodeField extends LeafRenderObjectWidget {
   final MatchHighlightStyle? matchHighlightStyle;
   final VoidCallback? onHoverSetByTap;
   final TextDirection textDirection;
+  final SpanPostProcessor? spanPostProcessor;
+  final void Function(int textOffset, Offset globalPosition)? onTextHover;
+  final VoidCallback? onTextHoverEnd;
+  final Duration textHoverDelay;
 
   const _CodeField({
     required this.controller,
@@ -3754,6 +3815,10 @@ class _CodeField extends LeafRenderObjectWidget {
     this.ghostTextStyle,
     this.matchHighlightStyle,
     this.onHoverSetByTap,
+    this.spanPostProcessor,
+    this.onTextHover,
+    this.onTextHoverEnd,
+    this.textHoverDelay = const Duration(milliseconds: 300),
   });
 
   @override
@@ -3800,6 +3865,10 @@ class _CodeField extends LeafRenderObjectWidget {
       filePath: filePath,
       onHoverSetByTap: onHoverSetByTap,
       textDirection: textDirection,
+      spanPostProcessor: spanPostProcessor,
+      onTextHover: onTextHover,
+      onTextHoverEnd: onTextHoverEnd,
+      textHoverDelay: textHoverDelay,
     );
   }
 
@@ -3832,7 +3901,11 @@ class _CodeField extends LeafRenderObjectWidget {
       ..gutterStyle = gutterStyle
       ..selectionStyle = selectionStyle
       ..ghostTextStyle = ghostTextStyle
-      ..textDirection = textDirection;
+      ..textDirection = textDirection
+      ..spanPostProcessor = spanPostProcessor
+      ..onTextHover = onTextHover
+      ..onTextHoverEnd = onTextHoverEnd
+      ..textHoverDelay = textHoverDelay;
   }
 }
 
@@ -3903,6 +3976,11 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
   int _cachedCaretOffset = -1, _cachedCaretLine = 0, _cachedCaretLineStart = 0;
   int? _dragStartOffset;
   Timer? _selectionTimer, _hoverTimer;
+  void Function(int textOffset, Offset globalPosition)? _onTextHover;
+  VoidCallback? _onTextHoverEnd;
+  Duration _textHoverDelay;
+  Timer? _textHoverTimer;
+  SpanPostProcessor? _spanPostProcessor;
   Offset? _pointerDownPosition;
   Offset _currentPosition = Offset.zero;
   bool _enableFolding, _enableGuideLines, _enableGutter, _enableGutterDivider;
@@ -4134,6 +4212,7 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
       _paragraphCache.clear();
       _lineTextCache.clear();
       _lineWidthCache.clear();
+      _longLineWidth = 0;
       _lineHeightCache.clear();
       _bracketCache.clear();
       _indentGuideCache.clear();
@@ -4221,6 +4300,10 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
     TextStyle? textStyle,
     TextStyle? ghostTextStyle,
     TextDirection textDirection = TextDirection.ltr,
+    SpanPostProcessor? spanPostProcessor,
+    void Function(int textOffset, Offset globalPosition)? onTextHover,
+    VoidCallback? onTextHoverEnd,
+    Duration textHoverDelay = const Duration(milliseconds: 300),
   }) : _editorTheme = editorTheme,
        _ghostTextStyle = ghostTextStyle,
        _language = language,
@@ -4237,7 +4320,11 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
        _textStyle = textStyle,
        _diagnostics = diagnostics,
        _matchHighlightStyle = matchHighlightStyle,
-       _textDirection = textDirection {
+       _textDirection = textDirection,
+       _spanPostProcessor = spanPostProcessor,
+       _onTextHover = onTextHover,
+       _onTextHoverEnd = onTextHoverEnd,
+       _textHoverDelay = textHoverDelay {
     final fontSize = _textStyle?.fontSize ?? 14.0;
     final fontFamily = _textStyle?.fontFamily;
     final color =
@@ -4253,6 +4340,7 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
       baseTextStyle: _textStyle,
       languageId: languageId,
     );
+    _syntaxHighlighter.spanPostProcessor = _spanPostProcessor;
 
     _gutterPadding = fontSize;
     if (_enableGutter) {
@@ -4276,7 +4364,7 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
     _bracketHighlightPainter = Paint()
       ..color = color
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.2;
+      ..strokeWidth = 0.5;
 
     _paragraphStyle = ui.ParagraphStyle(
       fontFamily: fontFamily,
@@ -4462,6 +4550,27 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
     markNeedsPaint();
   }
 
+  set spanPostProcessor(SpanPostProcessor? value) {
+    _spanPostProcessor = value;
+    _syntaxHighlighter.spanPostProcessor = value;
+    // Always clear paragraph cache so dynamic state (e.g. env variable
+    // resolution) picked up by the post-processor is re-rendered.
+    _paragraphCache.clear();
+    markNeedsPaint();
+  }
+
+  set onTextHover(void Function(int, Offset)? value) {
+    _onTextHover = value;
+  }
+
+  set onTextHoverEnd(VoidCallback? value) {
+    _onTextHoverEnd = value;
+  }
+
+  set textHoverDelay(Duration value) {
+    _textHoverDelay = value;
+  }
+
   bool get isRTL => _textDirection == TextDirection.rtl;
 
   double get _effectiveHScroll {
@@ -4487,6 +4596,7 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
       baseTextStyle: textStyle,
       languageId: languageId,
     );
+    _syntaxHighlighter.spanPostProcessor = _spanPostProcessor;
     _paragraphCache.clear();
     _bracketCache.clear();
     markNeedsLayout();
@@ -4506,6 +4616,7 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
       baseTextStyle: textStyle,
       languageId: languageId,
     );
+    _syntaxHighlighter.spanPostProcessor = _spanPostProcessor;
     _paragraphCache.clear();
     _bracketCache.clear();
     markNeedsLayout();
@@ -4564,6 +4675,7 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
       baseTextStyle: style,
       languageId: languageId,
     );
+    _syntaxHighlighter.spanPostProcessor = _spanPostProcessor;
 
     _paragraphCache.clear();
     _lineWidthCache.clear();
@@ -4624,6 +4736,8 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
     if (_lineWrap == value) return;
     _lineWrap = value;
     _paragraphCache.clear();
+    _lineWidthCache.clear();
+    _longLineWidth = 0;
     _lineHeightCache.clear();
     _bracketCache.clear();
     _indentGuideCache.clear();
@@ -5092,6 +5206,14 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
         _invalidateFoldRanges(startInvalidation);
       }
 
+      // Reset cached width so deferred layout rescans all lines.
+      // Full text replacement (set text) doesn't set dirtyLine, so the
+      // affectedLine path won't run — we must force a width recalculation.
+      if (affectedLine == null) {
+        _longLineWidth = 0;
+        _lineWidthCache.clear();
+      }
+
       _deferLayout(lineDelta: lineDelta);
     } else if (affectedLine != null) {
       _foldRanges.remove(affectedLine);
@@ -5110,7 +5232,16 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
         markNeedsPaint();
       }
     } else {
-      markNeedsPaint();
+      // No specific line affected and no line count change.
+      // This happens with full text replacement (set text) when line count
+      // is unchanged. Reset width and trigger layout to recalculate scroll.
+      if (dirtyRange != null) {
+        _longLineWidth = 0;
+        _lineWidthCache.clear();
+        markNeedsLayout();
+      } else {
+        markNeedsPaint();
+      }
     }
 
     final oldText = previousText;
@@ -5251,8 +5382,11 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
             final entry = stack.removeLast();
             final start = entry.line;
             final end = i;
-            if (end > start) {
-              _foldRanges.putIfAbsent(start, () => FoldRange(start, end));
+            // Exclude closing bracket line from fold range so it stays
+            // visible when collapsed (matches VS Code/Postman behavior).
+            // User sees: { ...  \n  }  instead of:  { ... }
+            if (end - 1 > start) {
+              _foldRanges.putIfAbsent(start, () => FoldRange(start, end - 1));
               if (start == lineIndex) {
                 foundForLineIndex = true;
               }
@@ -5294,8 +5428,8 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
     final openingTagName = _extractOpeningTagName(line);
     if (openingTagName != null) {
       final matchLine = _findMatchingClosingTagLine(openingTagName, lineIndex);
-      if (matchLine != null && matchLine > lineIndex) {
-        return FoldRange(lineIndex, matchLine);
+      if (matchLine != null && matchLine - 1 > lineIndex) {
+        return FoldRange(lineIndex, matchLine - 1);
       }
     }
 
@@ -5335,6 +5469,7 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
   void _toggleFold(FoldRange fold) {
     try {
       _isFoldToggleInProgress = true;
+      final wasFolding = !fold.isFolded; // true if we're about to fold
       if (fold.isFolded) {
         _unfoldWithChildren(fold);
       } else {
@@ -5345,6 +5480,23 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
         for (var f in _foldRanges.values.where((f) => f != null))
           f!.startIndex: f,
       };
+
+      // When folding (not unfolding), relocate cursor if it's inside the
+      // now-hidden region. Place it at the end of the fold start line —
+      // the last visible position in that area.
+      if (wasFolding && fold.isFolded) {
+        final cursorLine = controller.getLineAtOffset(
+          controller.selection.extentOffset,
+        );
+        if (cursorLine > fold.startIndex && cursorLine <= fold.endIndex) {
+          final startLineText = controller.getLineText(fold.startIndex);
+          final startLineOffset = controller.getLineStartOffset(fold.startIndex);
+          final newOffset = (startLineOffset + startLineText.length)
+              .clamp(0, controller.length);
+          controller.selection = TextSelection.collapsed(offset: newOffset);
+        }
+      }
+
       _foldedLineCacheDirty = true;
       _lineOffsetCache.clear();
       _caretInfoCache.clear();
@@ -5738,6 +5890,16 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
       while (lo < lineCount && _foldedLineIndices.contains(lo)) {
         lo++;
       }
+      // If lo overshot lineCount (fold at end of document), walk backward
+      // to find the last visible line. Without this, clamp returns the
+      // last line which is folded — placing the cursor on a hidden line
+      // where typed text is invisible.
+      if (lo >= lineCount) {
+        lo = lineCount - 1;
+        while (lo > 0 && _foldedLineIndices.contains(lo)) {
+          lo--;
+        }
+      }
       return lo.clamp(0, lineCount - 1);
     }
 
@@ -6011,7 +6173,25 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
     final lineCount = controller.lineCount;
     if (lineCount == 0) return 0;
 
-    final tappedLineIndex = _findVisibleLineByYPosition(position.dy);
+    var tappedLineIndex = _findVisibleLineByYPosition(position.dy);
+
+    // Defensive: if the resolved line is still inside a folded region
+    // (e.g. fold at end of document), redirect to end of the fold start line.
+    if (_hasActiveFolds && _isLineFolded(tappedLineIndex)) {
+      for (final fold in _foldRanges.values) {
+        if (fold != null &&
+            fold.isFolded &&
+            tappedLineIndex >= fold.startIndex &&
+            tappedLineIndex <= fold.endIndex) {
+          tappedLineIndex = fold.startIndex;
+          final startLineText = controller.getLineText(tappedLineIndex);
+          final startLineOffset =
+              controller.getLineStartOffset(tappedLineIndex);
+          return (startLineOffset + startLineText.length)
+              .clamp(0, controller.length);
+        }
+      }
+    }
 
     String lineText;
     if (_lineTextCache.containsKey(tappedLineIndex)) {
@@ -6205,10 +6385,13 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
           : _longLineWidth + (innerPadding?.left ?? 0) + _gutterWidth;
       final minWidth = lineWrap ? 0.0 : MediaQuery.of(context).size.width;
       final contentWidth = max(computedWidth, minWidth);
+      final viewportHeight = vscrollController.hasClients
+          ? vscrollController.position.viewportDimension
+          : 0.0;
       size = constraints.constrain(
         Size(
           contentWidth + (innerPadding?.right ?? 0),
-          contentHeight + (innerPadding?.bottom ?? 0),
+          max(contentHeight + (innerPadding?.bottom ?? 0), viewportHeight),
         ),
       );
       return;
@@ -6278,32 +6461,19 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
       }
 
       if (_longLineWidth == 0 && lineCount > 0) {
-        final viewTop = vscrollController.hasClients
-            ? vscrollController.offset
-            : 0.0;
-        final viewBottom =
-            viewTop +
-            (vscrollController.hasClients
-                ? vscrollController.position.viewportDimension
-                : MediaQuery.of(context).size.height);
-        final firstVisible = (viewTop / _lineHeight).floor().clamp(
-          0,
-          lineCount - 1,
-        );
-        final lastVisible = (viewBottom / _lineHeight).ceil().clamp(
-          0,
-          lineCount - 1,
-        );
-        final buffer = 50;
-        final start = (firstVisible - buffer).clamp(0, lineCount - 1);
-        final end = (lastVisible + buffer).clamp(0, lineCount - 1);
-
-        for (int i = start; i <= end; i++) {
-          final width = _getLineWidth(i);
-          if (width > maxLineWidth) {
-            maxLineWidth = width;
+        // Find the longest line by character count (cheap O(n) scan),
+        // then measure only that line's pixel width. For monospace fonts
+        // this is exact; for proportional fonts it's a very close estimate.
+        int longestLineIdx = 0;
+        int longestLineLen = 0;
+        for (int i = 0; i < lineCount; i++) {
+          final len = controller.getLineText(i).length;
+          if (len > longestLineLen) {
+            longestLineLen = len;
+            longestLineIdx = i;
           }
         }
+        maxLineWidth = _getLineWidth(longestLineIdx);
       }
     }
 
@@ -6323,11 +6493,14 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
 
     final minWidth = lineWrap ? 0.0 : MediaQuery.of(context).size.width;
     final contentWidth = max(computedWidth, minWidth);
+    final viewportHeight = vscrollController.hasClients
+        ? vscrollController.position.viewportDimension
+        : 0.0;
 
     size = constraints.constrain(
       Size(
         contentWidth + (innerPadding?.right ?? 0),
-        contentHeight + (innerPadding?.bottom ?? 0),
+        max(contentHeight + (innerPadding?.bottom ?? 0), viewportHeight),
       ),
     );
   }
@@ -6440,6 +6613,12 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
       }
       while (lo < lineCount && _foldedLineIndices.contains(lo)) {
         lo++;
+      }
+      if (lo >= lineCount) {
+        lo = lineCount - 1;
+        while (lo > 0 && _foldedLineIndices.contains(lo)) {
+          lo--;
+        }
       }
       firstVisibleLine = lo.clamp(0, lineCount - 1);
       firstVisibleLineY = _getLineYOffset(firstVisibleLine, true);
@@ -6637,6 +6816,8 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
       );
 
       if (isFoldStart && foldRange.isFolded) {
+        // Closing bracket is visible on its own line (endIndex + 1),
+        // so the fold indicator only needs the ellipsis.
         final foldIndicator = _buildParagraph(' ...');
         final paraWidth = paragraph.longestLine;
         final foldX = isRTL
@@ -7851,6 +8032,8 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
     final screenY =
         offset.dy + (innerPadding?.top ?? 0) + boxY - vscrollController.offset;
 
+    // Tight rect hugging the character (no extra horizontal padding)
+    // and slightly inset vertically so the border doesn't span the full line.
     final bracketRect = Rect.fromLTWH(
       screenX - 1,
       screenY,
@@ -7858,7 +8041,8 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
       _lineHeight,
     );
 
-    _bracketHighlightPainter.color = textColor;
+    // Lighter bracket highlight: 30% opacity instead of full text color
+    _bracketHighlightPainter.color = textColor.withValues(alpha: 0.40);
     canvas.drawRect(bracketRect, _bracketHighlightPainter);
   }
 
@@ -10022,6 +10206,9 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
   void dispose() {
     controller.removeListener(_onControllerChange);
     controller.setScrollCallback(null);
+    _textHoverTimer?.cancel();
+    _onetap.dispose();
+    _dtap.dispose();
     _syntaxHighlighter.dispose();
     super.dispose();
   }
@@ -10068,6 +10255,18 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
       } else {
         _hoverTimer?.cancel();
         hoverNotifier.value = null;
+      }
+
+      // Text hover callback for external tooltip support
+      if (_onTextHover != null) {
+        _textHoverTimer?.cancel();
+        if (textOffset >= 0 && textOffset < controller.text.length) {
+          _textHoverTimer = Timer(_textHoverDelay, () {
+            _onTextHover?.call(textOffset, event.position);
+          });
+        } else {
+          _onTextHoverEnd?.call();
+        }
       }
     }
 
@@ -10242,6 +10441,10 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
     }
 
     if (event is PointerMoveEvent && _dragStartOffset != null) {
+      // Clear multi-cursors on drag — dragging always means single selection.
+      if (controller.hasMultiCursors) {
+        controller.clearMultiCursors();
+      }
       if (isMobile) {
         if (_draggingCHandle) {
           final handleRadius = (_lineHeight / 2).clamp(6.0, 12.0);
@@ -10463,6 +10666,8 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
   @override
   PointerExitEventListener? get onExit => (event) {
     _hoverTimer?.cancel();
+    _textHoverTimer?.cancel();
+    _onTextHoverEnd?.call();
   };
 
   @override

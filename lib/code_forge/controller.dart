@@ -1513,6 +1513,20 @@ class CodeForgeController implements DeltaTextInputClient {
       newOffset = length;
     }
 
+    // If the new offset lands on a folded (hidden) line, jump to the
+    // first visible line after the fold (the closing bracket line).
+    final newLine = getLineAtOffset(newOffset.clamp(0, length));
+    if (_isLineInFoldedRegion(newLine)) {
+      final foldStart = _getFoldStartForLine(newLine);
+      if (foldStart != null) {
+        final fold = foldings[foldStart];
+        if (fold != null && fold.isFolded) {
+          final nextVisibleLine = (fold.endIndex + 1).clamp(0, lineCount - 1);
+          newOffset = getLineStartOffset(nextVisibleLine).clamp(0, length);
+        }
+      }
+    }
+
     if (isShiftPressed) {
       setSelectionSilently(
         TextSelection(
@@ -3249,6 +3263,8 @@ class CodeForgeController implements DeltaTextInputClient {
     _documentColorTimer?.cancel();
     _foldRangesTimer?.cancel();
     _documentHighlightTimer?.cancel();
+    _syncTimer?.cancel();
+    _cclsRefreshTimer?.cancel();
     _lspResponsesSubscription?.cancel();
     _listeners.clear();
     connection?.close();

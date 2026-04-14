@@ -199,6 +199,11 @@ class SuggestionStyle extends OverlayStyle {
   /// The text style for type information.
   final TextStyle? typeTextStyle;
 
+  /// Maximum width of the suggestion popup.
+  /// If null, uses CodeForge's default (30% of screen width, capped at 400px).
+  /// Set to a smaller value for compact suggestion lists.
+  final double? maxWidth;
+
   /// Creates a [SuggestionStyle] with the specified options.
   SuggestionStyle({
     super.elevation,
@@ -221,6 +226,7 @@ class SuggestionStyle extends OverlayStyle {
     this.labelTextStyle,
     this.detailTextStyle,
     this.typeTextStyle,
+    this.maxWidth,
   });
 }
 

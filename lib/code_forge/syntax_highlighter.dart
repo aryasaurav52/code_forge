@@ -36,12 +36,20 @@ class _SpanData {
   _SpanData(this.text, this.scope, [this.children = const []]);
 }
 
+/// Callback to post-process a line's [TextSpan] after grammar highlighting.
+///
+/// Receives the [lineIndex], raw [lineText], and the grammar-highlighted [span].
+/// Return a new [TextSpan] to override, or the original [span] to keep it.
+typedef SpanPostProcessor = TextSpan? Function(
+  int lineIndex, String lineText, TextSpan? span);
+
 class SyntaxHighlighter {
   final Mode language;
   final List<Mode> extraLanguages;
   final Map<String, TextStyle> editorTheme;
   final TextStyle? baseTextStyle;
   final String? languageId;
+  SpanPostProcessor? spanPostProcessor;
   late final String _langId;
   late final Highlight _highlight;
   late final Map<String, TextStyle> _resolvedTheme;
@@ -55,6 +63,7 @@ class SyntaxHighlighter {
   int _version = 0;
   int _documentVersion = 0;
   static const int isolateThreshold = 500;
+  static const int _kMaxLineLength = 50000;
   int get documentVersion => _documentVersion;
 
   SyntaxHighlighter({
@@ -161,14 +170,31 @@ class SyntaxHighlighter {
   }
 
   TextSpan? getLineSpan(int lineIndex, String lineText) {
+    // Skip highlighting for extremely long lines (e.g. 1 MB single-line JSON).
+    // Avoids expensive regex engine work and O(n) HashMap key hashing.
+    if (lineText.length > _kMaxLineLength) {
+      final plain = TextSpan(text: lineText, style: baseTextStyle);
+      if (spanPostProcessor != null) {
+        return spanPostProcessor!(lineIndex, lineText, plain);
+      }
+      return plain;
+    }
+
     if (_lineSpanCache.containsKey(lineText)) {
-      return _lineSpanCache[lineText];
+      final cached = _lineSpanCache[lineText];
+      if (spanPostProcessor != null) {
+        return spanPostProcessor!(lineIndex, lineText, cached);
+      }
+      return cached;
     }
 
     final grammarSpan = _highlightLine(lineText);
 
     if (_isEditing) {
       _lineSpanCache[lineText] = grammarSpan;
+      if (spanPostProcessor != null) {
+        return spanPostProcessor!(lineIndex, lineText, grammarSpan);
+      }
       return grammarSpan;
     }
 
@@ -182,6 +208,10 @@ class SyntaxHighlighter {
     _lineSpanCache[lineText] = mergedSpan;
     _mergedCache[lineIndex] = HighlightedLine(lineText, mergedSpan, _version);
 
+    // Apply post-processor outside cache (handles dynamic state like env vars)
+    if (spanPostProcessor != null) {
+      return spanPostProcessor!(lineIndex, lineText, mergedSpan);
+    }
     return mergedSpan;
   }
 
@@ -591,6 +621,9 @@ class SyntaxHighlighter {
       fontFamily: fontFamily,
       fontWeight: baseStyle?.fontWeight,
       fontStyle: baseStyle?.fontStyle,
+      background: baseStyle?.backgroundColor != null
+          ? (Paint()..color = baseStyle!.backgroundColor!)
+          : null,
     );
   }
 
