@@ -3926,76 +3926,10 @@ class CodeForgeController implements DeltaTextInputClient {
         );
       }
 
-      bool insertedViaBuffer = false;
-      if (_bufferLineIndex != null && _bufferDirty) {
-        final bufferEnd = _bufferLineRopeStart + _bufferLineText!.length;
-        if (offset >= _bufferLineRopeStart && offset <= bufferEnd) {
-          final localOffset = offset - _bufferLineRopeStart;
-          if (localOffset >= 0 && localOffset <= _bufferLineText!.length) {
-            _bufferLineText =
-                _bufferLineText!.substring(0, localOffset) +
-                actualInsertedText +
-                _bufferLineText!.substring(localOffset);
-            _bufferDirty = true;
-            _cachedBufferLines = null;
-            _selection = actualSelection;
-            _currentVersion++;
-            dirtyLine = _bufferLineIndex;
-
-            insertedViaBuffer = true;
-          }
-        }
-        if (!insertedViaBuffer) {
-          _flushBuffer();
-        }
-      }
-
-      if (!insertedViaBuffer) {
-        final lineIndex = _rope.getLineAtOffset(offset);
-        _initBuffer(lineIndex);
-        final localOffset = offset - _bufferLineRopeStart;
-        if (localOffset >= 0 && localOffset <= _bufferLineText!.length) {
-          _bufferLineText =
-              _bufferLineText!.substring(0, localOffset) +
-              actualInsertedText +
-              _bufferLineText!.substring(localOffset);
-          _bufferDirty = true;
-          _cachedBufferLines = null;
-          _selection = actualSelection;
-          _currentVersion++;
-          dirtyLine = lineIndex;
-
-          insertedViaBuffer = true;
-        }
-      }
-
-      if (insertedViaBuffer) {
-        lineStructureChanged = true;
-        dirtyRegion = TextRange(
-          start: offset,
-          end: offset + actualInsertedText.length,
-        );
-
-        _recordInsertion(
-          offset,
-          actualInsertedText,
-          selectionBefore,
-          actualSelection,
-        );
-
-        if (connection != null && connection!.attached) {
-          _lastSentText = text;
-          _lastSentSelection = _selection;
-          connection!.setEditingState(
-            TextEditingValue(text: _lastSentText!, selection: _selection),
-          );
-        }
-
-        _scheduleFlush();
-        notifyListeners();
-        return;
-      }
-
+      // Newlines bypass the type-buffer. Putting `\n` into _bufferLineText
+      // makes the buffer span multiple visual lines, but the renderer only
+      // invalidates the paragraph cache for bufferLineIndex — sub-lines stay
+      // stale during fast typing after Enter, leaving the cursor stuck at x=0.
       _flushBuffer();
       _rope.insert(offset, actualInsertedText);
       _currentVersion++;
