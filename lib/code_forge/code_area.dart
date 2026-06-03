@@ -296,8 +296,8 @@ class _CodeForgeState extends State<CodeForge> with TickerProviderStateMixin {
   late final AnimationController _lineHighlightController;
   late Map<String, TextStyle> _editorTheme;
   late Mode _language;
-  late final CodeSelectionStyle _selectionStyle;
-  late final GutterStyle _gutterStyle;
+  late CodeSelectionStyle _selectionStyle;
+  late GutterStyle _gutterStyle;
   late final SuggestionStyle _suggestionStyle;
   late final HoverDetailsStyle _hoverDetailsStyle;
   late final ValueNotifier<List<dynamic>?> _suggestionNotifier;
@@ -721,6 +721,21 @@ class _CodeForgeState extends State<CodeForge> with TickerProviderStateMixin {
         widget.editorTheme != oldWidget.editorTheme) {
       setState(() {
         _editorTheme = widget.editorTheme!;
+      });
+    }
+    // Gutter and selection styles are captured in initState; without these
+    // updates a host that swaps them on a theme change (instead of recreating
+    // the widget via a Key) would keep stale gutter/caret/selection colors.
+    if (widget.gutterStyle != null &&
+        !identical(widget.gutterStyle, oldWidget.gutterStyle)) {
+      setState(() {
+        _gutterStyle = widget.gutterStyle!;
+      });
+    }
+    if (widget.selectionStyle != null &&
+        !identical(widget.selectionStyle, oldWidget.selectionStyle)) {
+      setState(() {
+        _selectionStyle = widget.selectionStyle!;
       });
     }
   }
@@ -3900,6 +3915,7 @@ class _CodeField extends LeafRenderObjectWidget {
       ..enableGutterDivider = enableGutterDivider
       ..gutterStyle = gutterStyle
       ..selectionStyle = selectionStyle
+      ..matchHighlightStyle = matchHighlightStyle
       ..ghostTextStyle = ghostTextStyle
       ..textDirection = textDirection
       ..spanPostProcessor = spanPostProcessor
@@ -3951,8 +3967,7 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
   >
   _caretInfoCache = {};
   final Map<int, int> _lineIndentCache = {};
-  final MatchHighlightStyle? _matchHighlightStyle;
-  final MatchHighlightStyle? matchHighlightStyle;
+  MatchHighlightStyle? _matchHighlightStyle;
   late double _lineHeight;
   final _dtap = DoubleTapGestureRecognizer();
   final _onetap = TapGestureRecognizer();
@@ -4294,7 +4309,7 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
     this.languageId,
     this.lspConfig,
     this.filePath,
-    this.matchHighlightStyle,
+    MatchHighlightStyle? matchHighlightStyle,
     this.onHoverSetByTap,
     EdgeInsets? innerPadding,
     TextStyle? textStyle,
@@ -4787,6 +4802,12 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
     if (identical(style, _selectionStyle)) return;
     _selectionStyle = style;
     _caretPainter.color = style.cursorColor ?? _editorTheme['root']!.color!;
+    markNeedsPaint();
+  }
+
+  set matchHighlightStyle(MatchHighlightStyle? style) {
+    if (identical(style, _matchHighlightStyle)) return;
+    _matchHighlightStyle = style;
     markNeedsPaint();
   }
 
